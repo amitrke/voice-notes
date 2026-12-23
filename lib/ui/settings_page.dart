@@ -4,12 +4,14 @@ import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:provider/provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../data/app_state.dart';
+import '../data/backup_sync.dart';
 import '../data/settings_store.dart';
 import '../providers/ai_provider.dart';
 import '../providers/voice_match.dart';
@@ -151,16 +153,215 @@ Future<void> _backUp(BuildContext context, AppState state) async {
   }
 }
 
-/// Picks a backup file and adds its notes to this phone.
-Future<void> _restore(BuildContext context, AppState state) async {
-  final messenger = ScaffoldMessenger.of(context);
+/// Picks a backup file anywhere and adds its notes to this phone.
+Future<void> _restoreFile(
+    ScaffoldMessengerState messenger, AppState state) async {
   final picked = await FilePicker.pickFile(type: FileType.any);
   final path = picked?.path;
   if (path == null) return;
+  Object? data;
   try {
-    final data = jsonDecode(await File(path).readAsString());
+    data = jsonDecode(await File(path).readAsString());
+  } catch (_) {
+    data = null;
+  }
+  await _restoreFrom(messenger, state, data);
+}
+
+/// Lists the backups in the backup folder, from every phone, to restore one.
+Future<void> _restore(BuildContext context, AppState state) async {
+  final messenger = ScaffoldMessenger.of(context);
+  final sync = context.read<BackupSync>();
+  final found = sync.backups();
+  final choice = await showModalBottomSheet<Object>(
+    context: context,
+    showDragHandle: true,
+    builder: (sheet) => SafeArea(
+      child: FutureBuilder<List<FoundBackup>>(
+        future: found,
+        builder: (sheet, snap) {
+          final list = snap.data ?? const <FoundBackup>[];
+          return ListView(
+            shrinkWrap: true,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
+                child: Text(
+                    'Restore from ${sync.info?.label ?? 'the backup folder'}',
+                    style: Theme.of(sheet).textTheme.titleMedium),
+              ),
+              if (snap.connectionState != ConnectionState.done)
+                const Padding(
+                  padding: EdgeInsets.all(24),
+                  child: Center(child: CircularProgressIndicator()),
+                )
+              else if (snap.hasError)
+                ListTile(
+                    title: const Text('Could not read the backup folder'),
+                    subtitle: Text('${snap.error}'))
+              else if (list.isEmpty)
+                const ListTile(
+                    title: Text('No backups in this folder yet'),
+                    subtitle: Text(
+                        'Backups from your other phones appear here once they '
+                        'use the same folder.'))
+              else
+                for (final b in list)
+                  ListTile(
+                    leading: Icon(b.mine
+                        ? Icons.smartphone
+                        : Icons.devices_other_outlined),
+                    title:
+                        Text(b.mine ? '${b.device} (this phone)' : b.device),
+                    subtitle: Text(
+                        '${b.notes} ${b.notes == 1 ? 'note' : 'notes'} · '
+                        '${MaterialLocalizations.of(sheet).formatMediumDate(b.made)} '
+                        '${TimeOfDay.fromDateTime(b.made).format(sheet)}'),
+                    onTap: () => Navigator.pop(sheet, b),
+                  ),
+              const Divider(),
+              ListTile(
+                leading: const Icon(Icons.folder_open_outlined),
+                title: const Text('Choose a file…'),
+                subtitle: const Text('A backup saved somewhere else'),
+                onTap: () => Navigator.pop(sheet, 'file'),
+              ),
+            ],
+          );
+        },
+      ),
+    ),
+  );
+  if (choice is FoundBackup) {
+    await _restoreFrom(messenger, state, choice.data);
+  } else if (choice == 'file') {
+    await _restoreFile(messenger, state);
+  }
+}
+
+/// Lets the user move backups to another folder, or back to the default.
+Future<void> _chooseFolder(BuildContext context) async {
+  final messenger = ScaffoldMessenger.of(context);
+  final sync = context.read<BackupSync>();
+  final custom = sync.info?.custom ?? false;
+  final account = sync.info?.account;
+  final choice = await showModalBottomSheet<String>(
+    context: context,
+    showDragHandle: true,
+    builder: (sheet) => SafeArea(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          ListTile(
+            leading: const Icon(Icons.add_to_drive_outlined),
+            title: const Text('Google Drive'),
+            subtitle: Text(!sync.driveAvailable
+                ? 'Not available in this version of the app yet'
+                : account != null && account.isNotEmpty
+                    ? 'In use, signed in as $account'
+                    : account != null
+                        ? 'Signed out. Tap to sign in again.'
+                        : 'A Voice Notes folder in your Drive. Works on '
+                            'Android and iPhone.'),
+            enabled: sync.driveAvailable,
+            trailing: account != null && account.isNotEmpty
+                ? const Icon(Icons.check)
+                : null,
+            // Already in use and signed in: nothing to do.
+            onTap: () => Navigator.pop(
+                sheet, account != null && account.isNotEmpty ? null : 'drive'),
+          ),
+          if (account != null)
+            ListTile(
+              leading: const Icon(Icons.logout),
+              title: const Text('Sign out of Google Drive'),
+              subtitle: Text(
+                  'Backups go to ${Platform.isIOS ? 'iCloud Drive' : 'a folder '
+                      'on this phone'} again. The ones in Drive stay there.'),
+              onTap: () => Navigator.pop(sheet, 'signout'),
+            ),
+          const Divider(),
+          ListTile(
+            leading: const Icon(Icons.create_new_folder_outlined),
+            title: const Text('Choose a folder…'),
+            subtitle: Text([
+              Platform.isIOS
+                  ? 'Any folder in Files, such as one in iCloud Drive'
+                  : 'On this phone, or in a cloud storage app that offers '
+                      'folders',
+              if (account != null) 'Signs out of Google Drive.',
+            ].join('. ')),
+            onTap: () => Navigator.pop(sheet, 'pick'),
+          ),
+          if (custom && account == null)
+            ListTile(
+              leading: const Icon(Icons.restore),
+              title: const Text('Use the default folder'),
+              subtitle: Text(Platform.isIOS
+                  ? 'iCloud Drive › Voice Notes'
+                  : 'Documents › Voice Notes'),
+              onTap: () => Navigator.pop(sheet, 'reset'),
+            ),
+        ],
+      ),
+    ),
+  );
+  try {
+    if (choice == 'drive') {
+      final on = await sync.useDrive();
+      messenger.showSnackBar(SnackBar(
+        duration: const Duration(seconds: 8),
+        content: Text(!on
+            ? 'Google Drive was not turned on. ${sync.driveProblem ?? ''}'
+            : sync.error != null
+                ? 'Google Drive is on, but: ${sync.error}'
+                : sync.lastSaved == null
+                    ? 'Signed in to Google Drive. Turn on "Sync automatically" '
+                        'to sync your notes.'
+                : 'Syncing with Google Drive as ${sync.info?.account}. A note '
+                    'you delete is deleted on your other phones too.'),
+      ));
+    } else if (choice == 'signout') {
+      await sync.signOutDrive();
+    } else if (choice == 'pick') {
+      await sync.pickFolder();
+    } else if (choice == 'reset') {
+      await sync.useDefaultFolder();
+    }
+  } catch (e) {
+    messenger.showSnackBar(SnackBar(content: Text('$e')));
+  }
+}
+
+String _backupStatus(BuildContext context, BackupSync sync, bool on) {
+  if (sync.syncing) return 'Syncing with Google Drive…';
+  if (sync.error != null) return sync.error!;
+  if (sync.notesSync) {
+    if (!on) return 'Off. Nothing is sent to or taken from Google Drive.';
+    final at = sync.lastSaved;
+    final last = at == null
+        ? 'Not synced yet'
+        : 'Synced at ${TimeOfDay.fromDateTime(at).format(context)}';
+    return '$last. Your notes, tags, dictionary and templates, but not '
+        'recordings or API keys. Deleting a note deletes it on your other '
+        'phones.';
+  }
+  if (!on) return 'Off. Use "Share a backup file" to back up by hand.';
+  final saved = sync.lastSaved;
+  final when = saved == null
+      ? 'After your next change'
+      : 'Saved at ${TimeOfDay.fromDateTime(saved).format(context)}';
+  return '$when. Your notes, tags, dictionary and templates; not the '
+      'recordings or API keys.';
+}
+
+/// Adds the notes in [data] (a backup) to this phone and says how it went.
+Future<void> _restoreFrom(
+    ScaffoldMessengerState messenger, AppState state, Object? data) async {
+  try {
     if (data is! Map) throw const FormatException();
-    final added = await state.restore(Map<String, Object?>.from(data));
+    final added =
+        (await state.restore(Map<String, Object?>.from(data))).added;
     messenger.showSnackBar(SnackBar(
         content: Text(added == 0
             ? 'Restored. Every note in the backup was already here.'
@@ -222,9 +423,9 @@ class SettingsPage extends StatelessWidget {
                 _row(context, Icons.mic_none, 'Provider',
                     transcriptionStatus(s), const _ProviderPage()),
                 const Divider(),
-                SwitchListTile(
+                _SwitchRow(
                   secondary: const Icon(Icons.translate),
-                  title: const Text('Translate to English'),
+                  title: 'Translate to English',
                   subtitle: Text(translateOff ??
                       'Also produce an English version. One extra request '
                           'per recording.'),
@@ -237,9 +438,9 @@ class SettingsPage extends StatelessWidget {
                         },
                 ),
                 const Divider(),
-                SwitchListTile(
+                _SwitchRow(
                   secondary: const Icon(Icons.record_voice_over_outlined),
-                  title: const Text('Identify speakers'),
+                  title: 'Identify speakers',
                   subtitle: Text(speakersOff ?? _speakerHelp(s)),
                   value: speakersOff == null && s.identifySpeakers,
                   onChanged: speakersOff != null
@@ -280,9 +481,9 @@ class SettingsPage extends StatelessWidget {
           Card(
             child: Column(
               children: [
-                SwitchListTile(
+                _SwitchRow(
                   secondary: const Icon(Icons.auto_awesome_outlined),
-                  title: const Text('Titles and summaries'),
+                  title: 'Titles and summaries',
                   subtitle: const Text('Names and summarises each note.'),
                   value: s.autoSummary,
                   onChanged: (v) async {
@@ -313,9 +514,9 @@ class SettingsPage extends StatelessWidget {
           Card(
             child: Column(
               children: [
-                SwitchListTile(
+                _SwitchRow(
                   secondary: const Icon(Icons.delete_outline),
-                  title: const Text('Delete audio after transcribing'),
+                  title: 'Delete audio after transcribing',
                   subtitle: const Text(
                       'Keeps the text and removes the recording. Saves space; '
                       'you can no longer play it back or transcribe it again.'),
@@ -347,24 +548,102 @@ class SettingsPage extends StatelessWidget {
                 _row(context, Icons.key_outlined, 'API keys', keysStatus(s),
                     const _ApiKeysPage()),
                 const Divider(),
-                Builder(
-                  builder: (tile) => ListTile(
-                    leading: const Icon(Icons.backup_outlined),
-                    title: const Text('Back up to a file'),
-                    subtitle: const Text(
-                        'Your notes, tags, dictionary and templates, to save '
-                        'in Google Drive, iCloud Drive or anywhere else. Not '
-                        'the recordings or API keys.'),
-                    onTap: () => _backUp(tile, state),
-                  ),
-                ),
+                Builder(builder: (tile) {
+                  final sync = tile.watch<BackupSync>();
+                  final info = sync.info;
+                  return Column(
+                    children: [
+                      _SwitchRow(
+                        secondary: const Icon(Icons.cloud_sync_outlined),
+                        title: sync.notesSync
+                            ? 'Sync automatically'
+                            : 'Back up automatically',
+                        subtitle:
+                            Text(_backupStatus(tile, sync, s.autoBackup)),
+                        value: s.autoBackup,
+                        onChanged: (v) async {
+                          await sync.setAuto(v);
+                          state.refresh();
+                        },
+                      ),
+                      if (info != null && info.syncs && !info.onDrive) ...[
+                        const Divider(),
+                        _SwitchRow(
+                          secondary: const Icon(Icons.sync_alt),
+                          title:
+                              'Import notes from other phones',
+                          subtitle: const Text(
+                              'Adds notes made on your other phones, takes '
+                              'the newer copy of a note you edited on both, '
+                              'and removes notes you deleted on them.'),
+                          value: s.autoImport,
+                          onChanged: (v) async {
+                            await sync.setAutoImport(v);
+                            state.refresh();
+                          },
+                        ),
+                      ],
+                      const Divider(),
+                      ListTile(
+                        leading: const Icon(Icons.folder_outlined),
+                        // Beside the title, not the whole row, so that the
+                        // text below gets the full width.
+                        title: _TitleLine(
+                          'Backup folder',
+                          sync.connecting
+                              ? const SizedBox(
+                                  width: 20,
+                                  height: 20,
+                                  child:
+                                      CircularProgressIndicator(strokeWidth: 2),
+                                )
+                              : const Icon(Icons.chevron_right),
+                        ),
+                        subtitle: Text([
+                          info?.label ?? '…',
+                          if (sync.connecting) 'Connecting to Google Drive…',
+                          if (sync.driveProblem != null)
+                            'Google Drive is not on. ${sync.driveProblem} '
+                                'Backups still go to the folder above.',
+                          if (info != null && info.onDrive)
+                            info.account!.isEmpty
+                                ? 'Tap to sign in to Google again.'
+                                : 'Signed in as ${info.account}.'
+                          else if (info != null && !info.syncs)
+                            Platform.isIOS
+                                ? 'Choose a folder in iCloud Drive to reach '
+                                    'your other devices.'
+                                : 'To reach your other devices, choose a '
+                                    'folder in a cloud storage app. Android '
+                                    'also keeps your notes in its own backup '
+                                    'to Google.',
+                        ].join('\n')),
+                        onTap:
+                            sync.connecting ? null : () => _chooseFolder(tile),
+                      ),
+                    ],
+                  );
+                }),
                 const Divider(),
                 ListTile(
                   leading: const Icon(Icons.settings_backup_restore),
-                  title: const Text('Restore from a file'),
-                  subtitle: const Text(
-                      'Adds the notes from a backup to the ones on this phone.'),
+                  title: const Text('Restore'),
+                  subtitle: Text(context.watch<BackupSync>().notesSync
+                      ? 'Notes sync through Google Drive on their own. This '
+                          'restores an older backup file.'
+                      : 'Adds the notes from a backup to the ones on this '
+                          'phone.'),
                   onTap: () => _restore(context, state),
+                ),
+                const Divider(),
+                Builder(
+                  builder: (tile) => ListTile(
+                    leading: const Icon(Icons.ios_share),
+                    title: const Text('Share a backup file'),
+                    subtitle: const Text('Send a copy anywhere: Google Drive, '
+                        'email or another app.'),
+                    onTap: () => _backUp(tile, state),
+                  ),
                 ),
               ],
             ),
@@ -394,10 +673,89 @@ class SettingsPage extends StatelessWidget {
               ],
             ),
           ),
+          const _Version(),
         ],
       ),
     );
   }
+}
+
+/// A row's title with [end] after it.
+class _TitleLine extends StatelessWidget {
+  final String title;
+  final Widget end;
+  const _TitleLine(this.title, this.end);
+
+  @override
+  Widget build(BuildContext context) => Row(
+        children: [
+          Expanded(child: Text(title)),
+          const SizedBox(width: 12),
+          end,
+        ],
+      );
+}
+
+/// Like [SwitchListTile], but the switch sits beside the title only, so the
+/// explanation under it gets the full width of a phone.
+class _SwitchRow extends StatelessWidget {
+  final Widget secondary;
+  final String title;
+  final Widget subtitle;
+  final bool value;
+  final ValueChanged<bool>? onChanged;
+
+  const _SwitchRow({
+    required this.secondary,
+    required this.title,
+    required this.subtitle,
+    required this.value,
+    required this.onChanged,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final change = onChanged;
+    return MergeSemantics(
+      child: ListTile(
+        leading: secondary,
+        title: _TitleLine(title, Switch(value: value, onChanged: change)),
+        subtitle: subtitle,
+        enabled: change != null,
+        onTap: change == null ? null : () => change(!value),
+      ),
+    );
+  }
+}
+
+/// The version and build number, so a tester can tell which build this is.
+class _Version extends StatefulWidget {
+  const _Version();
+
+  @override
+  State<_Version> createState() => _VersionState();
+}
+
+class _VersionState extends State<_Version> {
+  final _info = PackageInfo.fromPlatform();
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder<PackageInfo>(
+        future: _info,
+        builder: (context, snapshot) {
+          final info = snapshot.data;
+          if (info == null) return const SizedBox.shrink();
+          return Padding(
+            padding: const EdgeInsets.only(top: 16),
+            child: Text(
+              'Version ${info.version} (${info.buildNumber})',
+              textAlign: TextAlign.center,
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: Theme.of(context).colorScheme.onSurfaceVariant),
+            ),
+          );
+        },
+      );
 }
 
 /// Says what is missing before notes can be made, and opens the fix.

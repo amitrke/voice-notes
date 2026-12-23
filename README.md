@@ -86,6 +86,21 @@ clinical work before). Output is an AI-generated draft and must be reviewed by a
   is excluded from iCloud backup. The voiceprint is kept in secure storage,
   this device only. Settings > "Back up to a file" exports notes, tags,
   dictionary and templates as JSON; "Restore from a file" merges them in.
+- Automatic backups can also go to Google Drive (`drive.file` scope, a visible
+  "Voice Notes" folder), which Android phones and iPhones share. It needs
+  one-time Google Cloud setup: see [docs/GOOGLE_DRIVE.md](docs/GOOGLE_DRIVE.md).
+- On Google Drive, notes sync both ways (`lib/data/note_sync.dart`): one
+  `note-<uid>.json` per note, and `voice-notes-shared.json` for tags, folders,
+  dictionary and templates. The newer change to a note wins. A deleted note's
+  file becomes a delete marker, removed after 6 months, so a phone that was away
+  longer may bring the note back. Recordings, and removal of tags, folders,
+  dictionary words and templates, are not synced. Backup files from earlier
+  versions are still read while they are less than 6 months old.
+- In other folders that reach other devices, "Import notes from other phones"
+  (off by default) reads the other phones' backup files and merges them with
+  `NotesDb.import(sync: true)`: newer copy wins, deletions are remembered for 6
+  months. A replaced note keeps this phone's recordings. Restoring by hand never
+  replaces or deletes: it only adds.
 
 ## Run
 

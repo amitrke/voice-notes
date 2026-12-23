@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -32,7 +33,25 @@ class AppState extends ChangeNotifier {
       if (settings.offlineModel == ready) return;
       ready = settings.offlineModel;
       notifyListeners();
+      // Recordings made while the model was downloading can go now.
+      if (ready != null) unawaited(retryNotReady());
     });
+  }
+
+  /// Retries every recording that failed only because no provider was set
+  /// up yet ([_noModelError], [_noKeyError]), once the active one is ready.
+  /// Called when a model download finishes and when setup saves a key.
+  Future<void> retryNotReady() async {
+    if (!settings.isReady(settings.active)) return;
+    bool notReady(String? e) =>
+        e == _noModelError || ProviderId.values.any((p) => e == _noKeyError(p));
+    for (final n in _notes.toList()) {
+      for (final s in n.segments) {
+        if (s.status == NoteStatus.failed && s.hasAudio && notReady(s.error)) {
+          await retrySegment(n.id!, s.id!);
+        }
+      }
+    }
   }
 
   List<Note> _notes = [];
@@ -144,13 +163,19 @@ class AppState extends ChangeNotifier {
       };
 
   /// Adds what [b] (from [backup]) holds to this phone, keeping everything
-  /// already here. Returns how many notes were added.
-  Future<int> restore(Map<String, Object?> b) async {
+  /// already here. With [sync], also takes newer copies of notes and the
+  /// deletions made on the phone that wrote [b]. Says what changed.
+  Future<ImportResult> restore(Map<String, Object?> b,
+      {bool sync = false}) async {
     if (b['format'] != backupFormat) {
       throw const FormatException('This is not a Voice Notes backup.');
     }
-    final added =
-        await db.import(Map<String, Object?>.from(b['notes'] as Map));
+    final result = await db.import(
+        Map<String, Object?>.from(b['notes'] as Map),
+        sync: sync);
+    for (final path in result.removedAudio) {
+      await _deleteFile(path);
+    }
     final words = [for (final w in (b['dictionary'] as List?) ?? []) '$w'];
     if (words.isNotEmpty) {
       await settings.setDictionary(Dictionary.fromLines(
@@ -166,7 +191,19 @@ class AppState extends ChangeNotifier {
     _folders = await db.folders();
     _tags = await db.tags();
     notifyListeners();
-    return added;
+    return result;
+  }
+
+  /// Shows what syncing changed in the database, and deletes the recordings
+  /// of the notes it removed.
+  Future<void> synced(List<String> removedAudio) async {
+    for (final path in removedAudio) {
+      await _deleteFile(path);
+    }
+    _notes = await db.all();
+    _folders = await db.folders();
+    _tags = await db.tags();
+    notifyListeners();
   }
 
   Future<void> init() async {
@@ -546,8 +583,8 @@ class AppState extends ChangeNotifier {
           (s) => s.copyWith(
               status: NoteStatus.failed,
               error: providerId.needsKey
-                  ? 'Add your ${providerId.label} API key in Settings, then retry.'
-                  : 'Download an offline model in Settings, then retry.'));
+                  ? _noKeyError(providerId)
+                  : _noModelError));
       await _afterTranscription(noteId);
       return;
     }
@@ -1023,6 +1060,13 @@ class AppState extends ChangeNotifier {
     return e.toString();
   }
 }
+
+/// Why a recording failed when no model was downloaded yet.
+const _noModelError = 'Download an offline model in Settings, then retry.';
+
+/// Why a recording failed when [id] had no key yet.
+String _noKeyError(ProviderId id) =>
+    'Add your ${id.label} API key in Settings, then retry.';
 
 /// Marks a file made by [AppState.backup].
 const backupFormat = 'voice-notes-backup';
