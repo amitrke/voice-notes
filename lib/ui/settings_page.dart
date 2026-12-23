@@ -314,6 +314,9 @@ Future<void> _chooseFolder(BuildContext context) async {
             ? 'Google Drive was not turned on. ${sync.driveProblem ?? ''}'
             : sync.error != null
                 ? 'Google Drive is on, but: ${sync.error}'
+                : sync.lastSaved == null
+                    ? 'Signed in to Google Drive. Turn on "Sync automatically" '
+                        'to sync your notes.'
                 : 'Syncing with Google Drive as ${sync.info?.account}. A note '
                     'you delete is deleted on your other phones too.'),
       ));
@@ -620,8 +623,11 @@ class SettingsPage extends StatelessWidget {
                 ListTile(
                   leading: const Icon(Icons.settings_backup_restore),
                   title: const Text('Restore'),
-                  subtitle: const Text(
-                      'Adds the notes from a backup to the ones on this phone.'),
+                  subtitle: Text(context.watch<BackupSync>().notesSync
+                      ? 'Notes sync through Google Drive on their own. This '
+                          'restores an older backup file.'
+                      : 'Adds the notes from a backup to the ones on this '
+                          'phone.'),
                   onTap: () => _restore(context, state),
                 ),
                 const Divider(),
