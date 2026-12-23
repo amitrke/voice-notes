@@ -132,7 +132,7 @@ class NotesDb {
 
   /// How long a deletion is remembered. A phone that was off for longer than
   /// this may bring a note back; that is accepted.
-  static const deletionMemory = Duration(days: 90);
+  static const deletionMemory = Duration(days: 183);
 
   int get _deletionCutoff =>
       DateTime.now().subtract(deletionMemory).millisecondsSinceEpoch;
@@ -519,7 +519,7 @@ class NotesDb {
         final uid = n['uid'] is String && (n['uid'] as String).isNotEmpty
             ? n['uid'] as String
             : null;
-        final at = (n['updated_at'] as int?) ?? (n['created_at'] as int? ?? 0);
+        var at = (n['updated_at'] as int?) ?? (n['created_at'] as int? ?? 0);
 
         var local = uid == null ? null : await one('notes', 'uid = ?', [uid]);
         // Made before notes had ids, or by an older app.
@@ -535,6 +535,9 @@ class NotesDb {
             if (sync && (gone['deleted_at'] as int) >= at) continue;
             await txn
                 .delete('deleted_notes', where: 'uid = ?', whereArgs: [uid]);
+            // Brought back by hand: newer than the deletion, so syncing
+            // does not delete it again.
+            if (!sync) at = _now();
           }
         }
 

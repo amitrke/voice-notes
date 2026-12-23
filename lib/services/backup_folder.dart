@@ -62,6 +62,17 @@ abstract class BackupFolder {
   Future<({String name, String id})> device();
 }
 
+/// A folder that notes can be synced through, one file each. Call [list]
+/// before [put] and [remove].
+abstract class SyncFolder {
+  Future<List<BackupEntry>> list();
+  Future<String> read(String name);
+
+  /// Writes the file and returns when the folder says it changed.
+  Future<DateTime> put(String name, String text);
+  Future<void> remove(String name);
+}
+
 /// [BackupFolder] backed by native code (MainActivity.kt, AppDelegate.swift).
 class NativeBackupFolder implements BackupFolder {
   static const _ch = MethodChannel('com.subnext.voicenotes/backup');

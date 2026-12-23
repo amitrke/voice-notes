@@ -307,7 +307,16 @@ Future<void> _chooseFolder(BuildContext context) async {
   );
   try {
     if (choice == 'drive') {
-      await sync.useDrive();
+      final on = await sync.useDrive();
+      messenger.showSnackBar(SnackBar(
+        duration: const Duration(seconds: 8),
+        content: Text(!on
+            ? 'Google Drive was not turned on. ${sync.driveProblem ?? ''}'
+            : sync.error != null
+                ? 'Google Drive is on, but: ${sync.error}'
+                : 'Syncing with Google Drive as ${sync.info?.account}. A note '
+                    'you delete is deleted on your other phones too.'),
+      ));
     } else if (choice == 'signout') {
       await sync.signOutDrive();
     } else if (choice == 'pick') {
@@ -321,7 +330,18 @@ Future<void> _chooseFolder(BuildContext context) async {
 }
 
 String _backupStatus(BuildContext context, BackupSync sync, bool on) {
+  if (sync.syncing) return 'Syncing with Google Drive…';
   if (sync.error != null) return sync.error!;
+  if (sync.notesSync) {
+    if (!on) return 'Off. Nothing is sent to or taken from Google Drive.';
+    final at = sync.lastSaved;
+    final last = at == null
+        ? 'Not synced yet'
+        : 'Synced at ${TimeOfDay.fromDateTime(at).format(context)}';
+    return '$last. Your notes, tags, dictionary and templates, but not '
+        'recordings or API keys. Deleting a note deletes it on your other '
+        'phones.';
+  }
   if (!on) return 'Off. Use "Share a backup file" to back up by hand.';
   final saved = sync.lastSaved;
   final when = saved == null
@@ -531,7 +551,9 @@ class SettingsPage extends StatelessWidget {
                     children: [
                       SwitchListTile(
                         secondary: const Icon(Icons.cloud_sync_outlined),
-                        title: const Text('Back up automatically'),
+                        title: Text(sync.notesSync
+                            ? 'Sync automatically'
+                            : 'Back up automatically'),
                         subtitle:
                             Text(_backupStatus(tile, sync, s.autoBackup)),
                         value: s.autoBackup,
@@ -540,7 +562,7 @@ class SettingsPage extends StatelessWidget {
                           state.refresh();
                         },
                       ),
-                      if (info != null && info.syncs) ...[
+                      if (info != null && info.syncs && !info.onDrive) ...[
                         const Divider(),
                         SwitchListTile(
                           secondary: const Icon(Icons.sync_alt),
@@ -563,6 +585,10 @@ class SettingsPage extends StatelessWidget {
                         title: const Text('Backup folder'),
                         subtitle: Text([
                           info?.label ?? '…',
+                          if (sync.connecting) 'Connecting to Google Drive…',
+                          if (sync.driveProblem != null)
+                            'Google Drive is not on. ${sync.driveProblem} '
+                                'Backups still go to the folder above.',
                           if (info != null && info.onDrive)
                             info.account!.isEmpty
                                 ? 'Tap to sign in to Google again.'
@@ -576,8 +602,16 @@ class SettingsPage extends StatelessWidget {
                                     'also keeps your notes in its own backup '
                                     'to Google.',
                         ].join('\n')),
-                        trailing: const Icon(Icons.chevron_right),
-                        onTap: () => _chooseFolder(tile),
+                        trailing: sync.connecting
+                            ? const SizedBox(
+                                width: 20,
+                                height: 20,
+                                child:
+                                    CircularProgressIndicator(strokeWidth: 2),
+                              )
+                            : const Icon(Icons.chevron_right),
+                        onTap:
+                            sync.connecting ? null : () => _chooseFolder(tile),
                       ),
                     ],
                   );
