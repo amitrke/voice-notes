@@ -90,11 +90,11 @@ Client IDs are not secrets (they ship in every copy of the app), so they are com
 ## 5. Check it on real phones
 
 1. Android (from Play internal testing): Settings › Backup folder › Google Drive › choose the account ›
-   allow access. The folder row should read "Google Drive › Voice Notes, signed in as …", and a
-   `voice-notes-<phone>-<id>.json` should appear in My Drive › Voice Notes.
-2. iPhone (TestFlight), same account: Google Drive › sign in › Restore. The Android phone's backup should be
-   listed. Restore it, then check that the iPhone adds its own file beside it.
-3. Sign out of Google Drive on one phone. Backups go back to the phone's own folder and the files stay
+   allow access. A message confirms that syncing is on, or the folder row says why it is not. A
+   `note-<id>.json` per note and `voice-notes-shared.json` should appear in My Drive › Voice Notes.
+2. iPhone (TestFlight), same account: Google Drive › sign in. The Android phone's notes should appear.
+3. Edit a note on one phone and delete another. Reopen the other phone and check both arrive.
+4. Sign out of Google Drive on one phone. Backups go back to the phone's own folder and the files stay
    in Drive.
 
 ## 6. Store forms
@@ -106,8 +106,9 @@ Client IDs are not secrets (they ship in every copy of the app), so they are com
 
 ## How it works
 
-- `DriveBackupFolder` implements the same `BackupFolder` interface as the native folder, so `BackupSync`
-  (one file per phone, debounced, restore list) is unchanged.
+- `DriveBackupFolder` implements `BackupFolder` and `SyncFolder`. While Drive is the destination,
+  `BackupSync` runs `NoteSync` (`lib/data/note_sync.dart`), two-way sync with one file per note, instead of
+  writing a backup file per phone. It runs at launch, on resume, after changes and when the app is paused.
 - `BackupDestinations` switches between the folder on the phone and Drive and remembers the choice in
   SharedPreferences (`backupDestination`).
 - The backup folder carries an `appProperties` marker (`voiceNotesBackups=1`), so the app still finds it

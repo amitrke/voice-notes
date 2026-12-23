@@ -194,6 +194,18 @@ class AppState extends ChangeNotifier {
     return result;
   }
 
+  /// Shows what syncing changed in the database, and deletes the recordings
+  /// of the notes it removed.
+  Future<void> synced(List<String> removedAudio) async {
+    for (final path in removedAudio) {
+      await _deleteFile(path);
+    }
+    _notes = await db.all();
+    _folders = await db.folders();
+    _tags = await db.tags();
+    notifyListeners();
+  }
+
   Future<void> init() async {
     _notes = await db.all();
     _folders = await db.folders();

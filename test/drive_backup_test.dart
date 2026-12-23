@@ -57,31 +57,36 @@ class _FakeDrive implements DriveFiles {
         DriveFile(e.key, names[e.key]!, modified[e.key] ?? DateTime(2026)),
   ];
 
+  DateTime _tick() => _clock = _clock.add(const Duration(seconds: 1));
+  var _clock = DateTime(2026, 6);
+
   @override
-  Future<String> create(String folderId, String name, String text) async {
+  Future<DriveFile> create(String folderId, String name, String text) async {
     final id = _id();
     names[id] = name;
     parents[id] = folderId;
     content[id] = text;
     creates++;
-    return id;
+    return DriveFile(id, name, modified[id] = _tick());
   }
 
   /// Like Drive, this happily updates a file in the trash.
   @override
-  Future<void> update(String fileId, String text) async {
+  Future<DateTime> update(String fileId, String text) async {
     if (!content.containsKey(fileId)) {
       throw drive.DetailedApiRequestError(404, 'File not found');
     }
     content[fileId] = text;
     updates++;
+    return modified[fileId] = _tick();
   }
 
   @override
   Future<String> download(String fileId) async => content[fileId]!;
 
-  /// The user deletes a file in the Drive app.
-  void delete(String fileId) {
+  /// Also how a test deletes a file, as the user would in the Drive app.
+  @override
+  Future<void> delete(String fileId) async {
     names.remove(fileId);
     parents.remove(fileId);
     content.remove(fileId);
@@ -108,6 +113,8 @@ class _FakeAuth implements DriveAuth {
   Future<String?> restore() async => account;
   @override
   Future<String?> signIn() async => account = willSignInAs;
+  @override
+  String? cancelReason;
   @override
   Future<void> signOut() async => account = null;
   @override
@@ -310,44 +317,178 @@ void main() {
     });
   });
 
-  test('an Android phone and an iPhone share backups through Drive', () async {
-    final drive = _FakeDrive(); // the same Google account on both
-    final android = await phone('android');
-    final aSync = BackupSync(
-      android,
-      destinations(_PhoneFolder('Pixel 8'),
-          _FakeAuth(willSignInAs: 'me@example.com'), drive),
-      delay: const Duration(hours: 1),
-    );
-    await aSync.start();
-    expect(aSync.driveAvailable, isTrue);
-    await addNote(android, 'wash the dal', DateTime(2026, 10, 1));
-    expect(await aSync.useDrive(), isTrue);
-    expect(aSync.info!.onDrive, isTrue);
-    expect(drive.content, hasLength(1), reason: 'moving backs up at once');
+  group('syncing notes through Drive', () {
+    late _FakeDrive cloud;
+    final syncs = <BackupSync>[];
+    setUp(() => cloud = _FakeDrive());
+    tearDown(() {
+      for (final s in syncs) {
+        s.dispose();
+      }
+      syncs.clear();
+    });
 
-    final iphone = await phone('iphone');
-    final iSync = BackupSync(
-      iphone,
-      destinations(_PhoneFolder('iPhone'),
-          _FakeAuth(willSignInAs: 'me@example.com'), drive),
-      delay: const Duration(hours: 1),
-    );
-    await iSync.start();
-    await iSync.useDrive();
-    expect(drive.content, hasLength(1),
-        reason: 'an empty phone must not add a backup');
+    Future<(AppState, BackupSync)> join(String name,
+        {List<String> notes = const []}) async {
+      final state = await phone(name);
+      for (var i = 0; i < notes.length; i++) {
+        await addNote(state, notes[i], DateTime(2026, 10, 1, i));
+      }
+      final sync = BackupSync(
+        state,
+        destinations(_PhoneFolder(name),
+            _FakeAuth(willSignInAs: 'me@example.com'), cloud),
+        delay: const Duration(hours: 1),
+      );
+      syncs.add(sync);
+      await sync.start();
+      expect(await sync.useDrive(), isTrue);
+      expect(sync.error, isNull);
+      return (state, sync);
+    }
 
-    final found = await iSync.backups();
-    expect(found.single.device, 'Pixel 8');
-    expect((await iphone.restore(found.single.data)).added, 1);
-    await iSync.syncNow();
-    expect(await iSync.backups(), hasLength(2));
+    List<String> titles(AppState s) =>
+        [for (final n in s.allNotes) n.title]..sort();
 
-    await iSync.signOutDrive();
-    expect(iSync.info!.onDrive, isFalse);
-    aSync.dispose();
-    iSync.dispose();
+    Map<String, String> files() => cloud.filesIn(cloud.folderIds.single);
+    Iterable<String> noteFiles() =>
+        files().keys.where((n) => n.startsWith('note-'));
+
+    Future<void> pause() =>
+        Future<void>.delayed(const Duration(milliseconds: 5));
+
+    Future<void> retitle(AppState s, String from, String to) async {
+      await pause();
+      final n = s.allNotes.firstWhere((n) => n.title == from);
+      await s.db.update(n.copyWith(title: to));
+      await s.init();
+    }
+
+    test('one file per note, and both phones get every note', () async {
+      final (a, aSync) = await join('android', notes: ['dal', 'rice']);
+      expect(noteFiles(), hasLength(2));
+      final (b, bSync) = await join('iphone', notes: ['tea']);
+      expect(titles(b), ['dal', 'rice', 'tea']);
+      expect(noteFiles(), hasLength(3));
+      await aSync.syncNow();
+      expect(titles(a), ['dal', 'rice', 'tea']);
+
+      // Settled: nothing more is written by either.
+      await bSync.syncNow();
+      final writes = cloud.creates + cloud.updates;
+      await aSync.syncNow();
+      await bSync.syncNow();
+      expect(cloud.creates + cloud.updates, writes);
+    });
+
+    test('the newer edit wins, and only that file is rewritten', () async {
+      final (a, aSync) = await join('a', notes: ['dal', 'rice']);
+      final (b, bSync) = await join('b');
+      await retitle(a, 'dal', 'older');
+      await retitle(b, 'dal', 'newer');
+      await bSync.syncNow();
+      final updates = cloud.updates;
+      await aSync.syncNow();
+      await bSync.syncNow();
+      expect(titles(a), ['newer', 'rice']);
+      expect(titles(b), ['newer', 'rice']);
+      expect(cloud.updates, updates);
+    });
+
+    test('a deletion leaves a marker and reaches the other phone', () async {
+      final (a, aSync) = await join('a', notes: ['dal', 'rice']);
+      final (b, bSync) = await join('b');
+      await pause();
+      await a.delete(a.allNotes.firstWhere((n) => n.title == 'dal').id!);
+      await aSync.syncNow();
+      expect(noteFiles(), hasLength(2), reason: 'the marker stays');
+      await bSync.syncNow();
+      expect(titles(b), ['rice']);
+      await aSync.syncNow();
+      expect(titles(a), ['rice']);
+    });
+
+    test('a marker older than 6 months is removed', () async {
+      final (_, sync) = await join('a', notes: ['dal']);
+      final at = DateTime.now()
+          .subtract(const Duration(days: 200))
+          .millisecondsSinceEpoch;
+      await cloud.create(
+          cloud.folderIds.single,
+          'note-gone.json',
+          jsonEncode({
+            'format': 'voice-notes-note',
+            'uid': 'gone',
+            'notes': {
+              'version': NotesDb.version,
+              'deleted_notes': [
+                {'uid': 'gone', 'deleted_at': at},
+              ],
+            },
+          }));
+      await sync.syncNow();
+      expect(noteFiles(), hasLength(1));
+      expect(files(), isNot(contains('note-gone.json')));
+    });
+
+    test('files deleted by hand in Drive are written again', () async {
+      final (a, sync) = await join('a', notes: ['dal']);
+      final (b, bSync) = await join('b');
+      for (final id in cloud.parents.keys.toList()) {
+        await cloud.delete(id);
+      }
+      await sync.syncNow();
+      await bSync.syncNow();
+      expect(noteFiles(), hasLength(1));
+      expect(titles(a), ['dal']);
+      expect(titles(b), ['dal']);
+    });
+
+    test('a note still being transcribed is not sent', () async {
+      final (a, sync) = await join('a');
+      await a.db.insert(Note(
+        title: 'busy',
+        transcript: '',
+        provider: 'gemini',
+        createdAt: DateTime(2026, 10, 2),
+        status: NoteStatus.processing,
+        segments: const [
+          Segment(position: 0, audioPath: '', status: NoteStatus.processing),
+        ],
+      ));
+      await sync.syncNow();
+      expect(noteFiles(), isEmpty);
+    });
+
+    test('takes in the backup file of a phone on the old version', () async {
+      final old = await phone('old');
+      await addNote(old, 'from the old app', DateTime(2026, 9, 1));
+      final backup = await old.backup();
+      final folder = await cloud.createFolder('Voice Notes');
+      final file = await cloud.create(
+          folder, 'voice-notes-old-1.json', jsonEncode(backup));
+      cloud.modified[file.id] = DateTime.now();
+
+      final (a, sync) = await join('a');
+      expect(titles(a), ['from the old app']);
+      await sync.syncNow();
+      expect(noteFiles(), hasLength(1));
+      expect(files(), contains('voice-notes-old-1.json'));
+      expect((await sync.backups()).single.file, 'voice-notes-old-1.json');
+    });
+
+    test('a cancelled sign-in says why and stays on the phone', () async {
+      final state = await phone('a');
+      final auth = _FakeAuth()..cancelReason = 'reauth failed';
+      final sync = BackupSync(
+          state, destinations(_PhoneFolder('a'), auth, cloud));
+      syncs.add(sync);
+      await sync.start();
+      expect(await sync.useDrive(), isFalse);
+      expect(sync.driveProblem, contains('reauth failed'));
+      expect(sync.info!.onDrive, isFalse);
+      expect(sync.connecting, isFalse);
+    });
   });
 
   group('GoogleDriveFiles', () {
@@ -394,7 +535,7 @@ void main() {
                 return http.Response('{"id": "new1"}', 200,
                     headers: {'content-type': 'application/json'});
               }));
-      expect(await files.create('folder1', 'a.json', '{"x":1}'), 'new1');
+      expect((await files.create('folder1', 'a.json', '{"x":1}')).id, 'new1');
       expect(sent.url.path, '/upload/drive/v3/files');
       expect(sent.body, contains('"parents":["folder1"]'));
       expect(sent.body, contains(base64.encode(utf8.encode('{"x":1}'))));

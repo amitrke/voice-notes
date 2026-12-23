@@ -49,6 +49,10 @@ abstract class DriveAuth {
   /// email, or null if they cancel.
   Future<String?> signIn();
 
+  /// What Google said the last time [signIn] returned null. Android also
+  /// reports some setup mistakes as a cancel, so this is worth showing.
+  String? get cancelReason;
+
   Future<void> signOut();
 
   /// A current access token, without asking the user. Throws
@@ -105,8 +109,12 @@ class GoogleDriveAuth implements DriveAuth {
   }
 
   @override
+  String? cancelReason;
+
+  @override
   Future<String?> signIn() async {
     await _ready();
+    cancelReason = null;
     try {
       final account = await _g.authenticate(scopeHint: const [driveFileScope]);
       await account.authorizationClient.authorizeScopes(const [driveFileScope]);
@@ -114,7 +122,11 @@ class GoogleDriveAuth implements DriveAuth {
       _restored = Future.value();
       return account.email;
     } on GoogleSignInException catch (e) {
-      if (e.code == GoogleSignInExceptionCode.canceled) return null;
+      debugPrint('Google sign-in: ${e.code.name} ${e.description}');
+      if (e.code == GoogleSignInExceptionCode.canceled) {
+        cancelReason = e.description;
+        return null;
+      }
       rethrow;
     }
   }
@@ -165,10 +177,13 @@ abstract class DriveFiles {
   /// finds it.
   Future<String> createFolder(String name);
   Future<List<DriveFile>> list(String folderId);
-  /// Returns the new file's id.
-  Future<String> create(String folderId, String name, String text);
-  Future<void> update(String fileId, String text);
+  /// Returns the new file.
+  Future<DriveFile> create(String folderId, String name, String text);
+
+  /// Returns when Drive says the file was changed.
+  Future<DateTime> update(String fileId, String text);
   Future<String> download(String fileId);
+  Future<void> delete(String fileId);
 }
 
 /// [DriveFiles] over the Drive v3 REST API.
@@ -235,7 +250,7 @@ class GoogleDriveFiles implements DriveFiles {
         q: '${_quote(folderId)} in parents and trashed = false '
             "and mimeType != '$_folderType'",
         spaces: 'drive',
-        pageSize: 100,
+        pageSize: 1000,
         pageToken: page,
         $fields: 'nextPageToken, files(id, name, modifiedTime)',
       );
@@ -243,7 +258,7 @@ class GoogleDriveFiles implements DriveFiles {
         out.add(DriveFile(
           f.id!,
           f.name ?? '',
-          f.modifiedTime?.toLocal() ?? DateTime.fromMillisecondsSinceEpoch(0),
+          _time(f.modifiedTime),
         ));
       }
       page = r.nextPageToken;
@@ -256,22 +271,30 @@ class GoogleDriveFiles implements DriveFiles {
     return drive.Media(Stream.value(bytes), bytes.length, contentType: _json);
   }
 
+  static DateTime _time(DateTime? t) =>
+      t?.toLocal() ?? DateTime.fromMillisecondsSinceEpoch(0);
+
   @override
-  Future<String> create(String folderId, String name, String text) =>
+  Future<DriveFile> create(String folderId, String name, String text) =>
       _drive((api) async {
         final f = await api.files.create(
           drive.File(name: name, parents: [folderId], mimeType: _json),
           uploadMedia: _media(text),
-          $fields: 'id',
+          $fields: 'id, modifiedTime',
         );
-        return f.id!;
+        return DriveFile(f.id!, name, _time(f.modifiedTime));
       });
 
   @override
-  Future<void> update(String fileId, String text) => _drive(
-    (api) => api.files.update(drive.File(), fileId,
-        uploadMedia: _media(text), $fields: 'id'),
-  );
+  Future<DateTime> update(String fileId, String text) => _drive((api) async {
+    final f = await api.files.update(drive.File(), fileId,
+        uploadMedia: _media(text), $fields: 'modifiedTime');
+    return _time(f.modifiedTime);
+  });
+
+  @override
+  Future<void> delete(String fileId) =>
+      _drive((api) async => api.files.delete(fileId));
 
   @override
   Future<String> download(String fileId) => _drive((api) async {
@@ -301,7 +324,7 @@ class _Bearer extends http.BaseClient {
 /// Backups in a "Voice Notes" folder in the user's Google Drive, which the
 /// app creates. Android and iPhone signed in to the same Google account
 /// share it.
-class DriveBackupFolder implements BackupFolder {
+class DriveBackupFolder implements BackupFolder, SyncFolder {
   final DriveAuth auth;
   final DriveFiles files;
   /// This phone's name and id, from the folder on the phone.
@@ -345,6 +368,7 @@ class DriveBackupFolder implements BackupFolder {
     }
     if (email == null) return null;
     _ids.clear();
+    _into = null;
     try {
       await _folders();
     } catch (e) {
@@ -361,6 +385,7 @@ class DriveBackupFolder implements BackupFolder {
   @override
   Future<FolderInfo> reset() async {
     _ids.clear();
+    _into = null;
     await auth.signOut();
     return _info(null);
   }
@@ -381,7 +406,7 @@ class DriveBackupFolder implements BackupFolder {
     await _list(folders);
     final id = _ids[name];
     if (id == null) {
-      _ids[name] = await files.create(folders.first, name, text);
+      _ids[name] = (await files.create(folders.first, name, text)).id;
       return;
     }
     try {
@@ -389,7 +414,36 @@ class DriveBackupFolder implements BackupFolder {
     } on drive.DetailedApiRequestError catch (e) {
       // Deleted in Drive since: make it again.
       if (e.status != 404) rethrow;
-      _ids[name] = await files.create(folders.first, name, text);
+      _ids[name] = (await files.create(folders.first, name, text)).id;
+    }
+  }
+
+  /// The folder [put] creates files in, from the last [list].
+  String? _into;
+
+  @override
+  Future<DateTime> put(String name, String text) async {
+    final id = _ids[name];
+    if (id != null) {
+      try {
+        return await files.update(id, text);
+      } on drive.DetailedApiRequestError catch (e) {
+        if (e.status != 404) rethrow;
+      }
+    }
+    final f = await files.create(_into ??= (await _folders()).first, name, text);
+    _ids[name] = f.id;
+    return f.modified;
+  }
+
+  @override
+  Future<void> remove(String name) async {
+    final id = _ids.remove(name);
+    if (id == null) return;
+    try {
+      await files.delete(id);
+    } on drive.DetailedApiRequestError catch (e) {
+      if (e.status != 404) rethrow;
     }
   }
 
@@ -410,10 +464,13 @@ class DriveBackupFolder implements BackupFolder {
   }
 
   @override
-  Future<List<BackupEntry>> list() async => [
-    for (final f in await _list(await _folders()))
-      BackupEntry(f.name, f.modified),
-  ];
+  Future<List<BackupEntry>> list() async {
+    final folders = await _folders();
+    _into = folders.first;
+    return [
+      for (final f in await _list(folders)) BackupEntry(f.name, f.modified),
+    ];
+  }
 
   @override
   Future<String> read(String name) async {
@@ -432,7 +489,7 @@ class DriveBackupFolder implements BackupFolder {
 
 /// The backup destination the user chose: a folder ([folder], the default)
 /// or Google Drive ([drive]). Remembers the choice.
-class BackupDestinations implements BackupFolder {
+class BackupDestinations implements BackupFolder, SyncFolder {
   final BackupFolder folder;
   final DriveBackupFolder drive;
 
@@ -454,6 +511,13 @@ class BackupDestinations implements BackupFolder {
 
   Future<BackupFolder> get _current async =>
       await _isDrive ? drive : folder;
+
+  // Only used while the destination is Drive.
+  @override
+  Future<DateTime> put(String name, String text) => drive.put(name, text);
+
+  @override
+  Future<void> remove(String name) => drive.remove(name);
 
   /// Whether this build can sign in to Google.
   bool get driveAvailable => drive.auth.available;

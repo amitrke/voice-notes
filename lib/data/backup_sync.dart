@@ -7,6 +7,7 @@ import 'package:flutter/widgets.dart';
 import '../services/backup_folder.dart';
 import '../services/drive_backup_folder.dart';
 import 'app_state.dart';
+import 'note_sync.dart';
 
 /// A backup file in the backup folder, read and checked.
 class FoundBackup {
@@ -31,10 +32,11 @@ class FoundBackup {
   });
 }
 
-/// Keeps this phone's backup file in the backup folder up to date, a short
-/// while after notes change and when the app goes to the background.
+/// Keeps the backup folder up to date, a short while after notes change and
+/// when the app goes to the background.
 ///
-/// Each phone writes its own file, named after the phone, so two phones
+/// On Google Drive the notes are synced both ways, one file each ([NoteSync]).
+/// In any other folder each phone writes its own backup file, named after the phone, so two phones
 /// sharing a folder never overwrite each other, and a new phone with no
 /// notes yet cannot replace the backup it is about to restore from.
 class BackupSync extends ChangeNotifier with WidgetsBindingObserver {
@@ -72,6 +74,27 @@ class BackupSync extends ChangeNotifier with WidgetsBindingObserver {
         '${id.length > 8 ? id.substring(0, 8) : id}.json';
   }
 
+  /// Signing in to Google Drive.
+  bool connecting = false;
+
+  /// Syncing with Google Drive now.
+  bool syncing = false;
+
+  /// Why choosing Google Drive did not work, until it does or another folder
+  /// is chosen.
+  String? driveProblem;
+
+  /// The folder to sync notes through, when the backup folder is one.
+  SyncFolder? get _cloud {
+    final f = folder;
+    return (info?.onDrive ?? false) && f is SyncFolder
+        ? f as SyncFolder
+        : null;
+  }
+
+  /// Whether notes are synced both ways, one file each.
+  bool get notesSync => _cloud != null;
+
   Future<void> start() async {
     try {
       info = await folder.location();
@@ -85,7 +108,16 @@ class BackupSync extends ChangeNotifier with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     _changed();
     notifyListeners();
-    if (state.settings.autoImport) unawaited(importOthers());
+    unawaited(_pull());
+  }
+
+  /// Brings in what other phones did.
+  Future<void> _pull() async {
+    if (notesSync) {
+      if (state.settings.autoBackup) await syncNow();
+    } else if (state.settings.autoImport) {
+      await importOthers();
+    }
   }
 
   @override
@@ -100,9 +132,7 @@ class BackupSync extends ChangeNotifier with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed && this.state.settings.autoImport) {
-      unawaited(importOthers());
-    }
+    if (state == AppLifecycleState.resumed) unawaited(_pull());
     if (state == AppLifecycleState.paused && _timer != null) {
       _timer!.cancel();
       _timer = null;
@@ -119,8 +149,9 @@ class BackupSync extends ChangeNotifier with WidgetsBindingObserver {
     });
   }
 
-  /// Writes this phone's backup if anything changed since the last one.
-  /// [force] writes it even when nothing did. Returns whether it wrote.
+  /// Syncs the notes, or writes this phone's backup if anything changed since
+  /// the last one. [force] writes it even when nothing did. Returns whether
+  /// it synced or wrote.
   Future<bool> syncNow({bool force = false}) async {
     // One write at a time; a change during one is picked up by the next.
     while (_running != null) {
@@ -135,7 +166,28 @@ class BackupSync extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
+  Future<bool> _syncNotes(SyncFolder cloud) async {
+    syncing = true;
+    notifyListeners();
+    try {
+      await NoteSync(state, cloud,
+              account: info?.account ?? '', ownBackup: fileName)
+          .run();
+      lastSaved = DateTime.now();
+      error = null;
+      return true;
+    } catch (e) {
+      error = 'Could not sync: $e';
+      return false;
+    } finally {
+      syncing = false;
+      notifyListeners();
+    }
+  }
+
   Future<bool> _sync(bool force) async {
+    final cloud = _cloud;
+    if (cloud != null) return _syncNotes(cloud);
     try {
       final b = await state.backup();
       // Nothing worth keeping yet (a new phone): leave the folder alone.
@@ -205,11 +257,15 @@ class BackupSync extends ChangeNotifier with WidgetsBindingObserver {
   Future<bool> pickFolder() async {
     final picked = await folder.pick();
     if (picked == null) return false;
+    driveProblem = null;
     await _moved(picked);
     return true;
   }
 
-  Future<void> useDefaultFolder() async => _moved(await folder.reset());
+  Future<void> useDefaultFolder() async {
+    driveProblem = null;
+    await _moved(await folder.reset());
+  }
 
   BackupDestinations? get _destinations {
     final f = folder;
@@ -219,13 +275,31 @@ class BackupSync extends ChangeNotifier with WidgetsBindingObserver {
   /// Whether Google Drive can be chosen in this build.
   bool get driveAvailable => _destinations?.driveAvailable ?? false;
 
-  /// Signs in to Google Drive and backs up there from now on. False when
-  /// the user cancels.
+  /// Signs in to Google Drive and syncs through it from now on. False when
+  /// it did not work, with [driveProblem] saying why.
   Future<bool> useDrive() async {
     final d = _destinations;
-    if (d == null) return false;
-    final to = await d.useDrive();
-    if (to == null) return false;
+    if (d == null || connecting) return false;
+    connecting = true;
+    driveProblem = null;
+    notifyListeners();
+    final FolderInfo? to;
+    try {
+      to = await d.useDrive();
+    } catch (e) {
+      driveProblem = '$e';
+      rethrow;
+    } finally {
+      connecting = false;
+      notifyListeners();
+    }
+    if (to == null) {
+      final why = d.drive.auth.cancelReason;
+      driveProblem = 'Google sign-in was cancelled or failed'
+          '${why == null || why.isEmpty ? '.' : ': $why'}';
+      notifyListeners();
+      return false;
+    }
     error = null;
     await _moved(to);
     return true;
@@ -236,16 +310,17 @@ class BackupSync extends ChangeNotifier with WidgetsBindingObserver {
     final d = _destinations;
     if (d == null) return;
     error = null;
+    driveProblem = null;
     await _moved(await d.signOutDrive());
   }
 
   Future<void> _moved(FolderInfo to) async {
     info = to;
     _imported.clear();
-    if (state.settings.autoImport) unawaited(importOthers());
     _lastHash = null;
     lastSaved = null;
     notifyListeners();
+    if (!notesSync && state.settings.autoImport) unawaited(importOthers());
     if (state.settings.autoBackup) await syncNow();
   }
 
@@ -271,7 +346,9 @@ class BackupSync extends ChangeNotifier with WidgetsBindingObserver {
   Future<List<FoundBackup>> backups() async {
     final found = <FoundBackup>[];
     for (final e in await folder.list()) {
-      if (!e.name.toLowerCase().endsWith('.json')) continue;
+      if (!e.name.toLowerCase().endsWith('.json') || isSyncFile(e.name)) {
+        continue;
+      }
       try {
         final data = jsonDecode(await folder.read(e.name));
         if (data is! Map || data['format'] != backupFormat) continue;

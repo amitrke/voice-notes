@@ -285,7 +285,7 @@ void main() {
     expect(a.state.allNotes, hasLength(1));
   });
 
-  test('deletions are forgotten after 90 days', () async {
+  test('deletions are forgotten after 6 months', () async {
     final path = p.join(tmp.path, 'ttl.db');
     final first = await NotesDb.open(path: path, factory: databaseFactoryFfi);
     await first.close();
@@ -293,11 +293,11 @@ void main() {
     final raw = await databaseFactoryFfi.openDatabase(path);
     await raw.insert('deleted_notes', {
       'uid': 'old',
-      'deleted_at': now.subtract(const Duration(days: 91)).millisecondsSinceEpoch,
+      'deleted_at': now.subtract(const Duration(days: 184)).millisecondsSinceEpoch,
     });
     await raw.insert('deleted_notes', {
       'uid': 'recent',
-      'deleted_at': now.subtract(const Duration(days: 89)).millisecondsSinceEpoch,
+      'deleted_at': now.subtract(const Duration(days: 182)).millisecondsSinceEpoch,
     });
     await raw.close();
 
