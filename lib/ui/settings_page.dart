@@ -423,9 +423,9 @@ class SettingsPage extends StatelessWidget {
                 _row(context, Icons.mic_none, 'Provider',
                     transcriptionStatus(s), const _ProviderPage()),
                 const Divider(),
-                SwitchListTile(
+                _SwitchRow(
                   secondary: const Icon(Icons.translate),
-                  title: const Text('Translate to English'),
+                  title: 'Translate to English',
                   subtitle: Text(translateOff ??
                       'Also produce an English version. One extra request '
                           'per recording.'),
@@ -438,9 +438,9 @@ class SettingsPage extends StatelessWidget {
                         },
                 ),
                 const Divider(),
-                SwitchListTile(
+                _SwitchRow(
                   secondary: const Icon(Icons.record_voice_over_outlined),
-                  title: const Text('Identify speakers'),
+                  title: 'Identify speakers',
                   subtitle: Text(speakersOff ?? _speakerHelp(s)),
                   value: speakersOff == null && s.identifySpeakers,
                   onChanged: speakersOff != null
@@ -481,9 +481,9 @@ class SettingsPage extends StatelessWidget {
           Card(
             child: Column(
               children: [
-                SwitchListTile(
+                _SwitchRow(
                   secondary: const Icon(Icons.auto_awesome_outlined),
-                  title: const Text('Titles and summaries'),
+                  title: 'Titles and summaries',
                   subtitle: const Text('Names and summarises each note.'),
                   value: s.autoSummary,
                   onChanged: (v) async {
@@ -514,9 +514,9 @@ class SettingsPage extends StatelessWidget {
           Card(
             child: Column(
               children: [
-                SwitchListTile(
+                _SwitchRow(
                   secondary: const Icon(Icons.delete_outline),
-                  title: const Text('Delete audio after transcribing'),
+                  title: 'Delete audio after transcribing',
                   subtitle: const Text(
                       'Keeps the text and removes the recording. Saves space; '
                       'you can no longer play it back or transcribe it again.'),
@@ -553,11 +553,11 @@ class SettingsPage extends StatelessWidget {
                   final info = sync.info;
                   return Column(
                     children: [
-                      SwitchListTile(
+                      _SwitchRow(
                         secondary: const Icon(Icons.cloud_sync_outlined),
-                        title: Text(sync.notesSync
+                        title: sync.notesSync
                             ? 'Sync automatically'
-                            : 'Back up automatically'),
+                            : 'Back up automatically',
                         subtitle:
                             Text(_backupStatus(tile, sync, s.autoBackup)),
                         value: s.autoBackup,
@@ -568,10 +568,10 @@ class SettingsPage extends StatelessWidget {
                       ),
                       if (info != null && info.syncs && !info.onDrive) ...[
                         const Divider(),
-                        SwitchListTile(
+                        _SwitchRow(
                           secondary: const Icon(Icons.sync_alt),
                           title:
-                              const Text('Import notes from other phones'),
+                              'Import notes from other phones',
                           subtitle: const Text(
                               'Adds notes made on your other phones, takes '
                               'the newer copy of a note you edited on both, '
@@ -586,7 +586,19 @@ class SettingsPage extends StatelessWidget {
                       const Divider(),
                       ListTile(
                         leading: const Icon(Icons.folder_outlined),
-                        title: const Text('Backup folder'),
+                        // Beside the title, not the whole row, so that the
+                        // text below gets the full width.
+                        title: _TitleLine(
+                          'Backup folder',
+                          sync.connecting
+                              ? const SizedBox(
+                                  width: 20,
+                                  height: 20,
+                                  child:
+                                      CircularProgressIndicator(strokeWidth: 2),
+                                )
+                              : const Icon(Icons.chevron_right),
+                        ),
                         subtitle: Text([
                           info?.label ?? '…',
                           if (sync.connecting) 'Connecting to Google Drive…',
@@ -606,14 +618,6 @@ class SettingsPage extends StatelessWidget {
                                     'also keeps your notes in its own backup '
                                     'to Google.',
                         ].join('\n')),
-                        trailing: sync.connecting
-                            ? const SizedBox(
-                                width: 20,
-                                height: 20,
-                                child:
-                                    CircularProgressIndicator(strokeWidth: 2),
-                              )
-                            : const Icon(Icons.chevron_right),
                         onTap:
                             sync.connecting ? null : () => _chooseFolder(tile),
                       ),
@@ -671,6 +675,54 @@ class SettingsPage extends StatelessWidget {
           ),
           const _Version(),
         ],
+      ),
+    );
+  }
+}
+
+/// A row's title with [end] after it.
+class _TitleLine extends StatelessWidget {
+  final String title;
+  final Widget end;
+  const _TitleLine(this.title, this.end);
+
+  @override
+  Widget build(BuildContext context) => Row(
+        children: [
+          Expanded(child: Text(title)),
+          const SizedBox(width: 12),
+          end,
+        ],
+      );
+}
+
+/// Like [SwitchListTile], but the switch sits beside the title only, so the
+/// explanation under it gets the full width of a phone.
+class _SwitchRow extends StatelessWidget {
+  final Widget secondary;
+  final String title;
+  final Widget subtitle;
+  final bool value;
+  final ValueChanged<bool>? onChanged;
+
+  const _SwitchRow({
+    required this.secondary,
+    required this.title,
+    required this.subtitle,
+    required this.value,
+    required this.onChanged,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final change = onChanged;
+    return MergeSemantics(
+      child: ListTile(
+        leading: secondary,
+        title: _TitleLine(title, Switch(value: value, onChanged: change)),
+        subtitle: subtitle,
+        enabled: change != null,
+        onTap: change == null ? null : () => change(!value),
       ),
     );
   }
