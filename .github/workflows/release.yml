@@ -188,8 +188,9 @@ jobs:
     name: Build and upload IPA
     needs: check
     if: vars.RELEASE_IOS != 'false' && (inputs.platforms || 'both') != 'android'
-    # macOS runners are free for a public repository.
-    runs-on: macos-latest
+    # macOS runners are free for a public repository. From April 2027 Apple
+    # requires the iOS 27 SDK, which macos-latest (macOS 26) does not have.
+    runs-on: xcode-27
     timeout-minutes: 45
     env:
       HAS_ASC_KEY: ${{ secrets.APP_STORE_CONNECT_API_KEY_P8 != '' }}
