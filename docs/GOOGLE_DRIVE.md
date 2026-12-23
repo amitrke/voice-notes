@@ -57,6 +57,12 @@ Android sign-in needs the Web client even though the app has no server: without 
 "serverClientId must be provided". If the SHA-1 of the key that signed the build has no Android client,
 sign-in fails too, often with only a generic error.
 
+Check the SHA-1 against an app installed from Play, not only against the console page: pull its `base.apk`
+with `adb` and run `apksigner verify --print-certs`. In December 2026 the installed app's certificate did not
+match the "Play signing" client, so a second client, "Voice Notes (Android, Play install)", was added for
+`7C:11:96:2B:2D:04:AF:48:85:FF:B9:45:69:38:85:B5:6D:A5:C6:10`. A mismatch shows in `adb logcat` as "not
+registered to use OAuth2.0", while the app only sees a cancelled sign-in.
+
 Each Android client takes one SHA-1, so the upload key and the Play app-signing key need a client each.
 Builds from Play internal testing and production are re-signed by Google with the **app-signing** key; builds
 from the "Build" workflow and local release builds are signed with the upload key.
