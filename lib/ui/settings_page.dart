@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:provider/provider.dart';
 import 'package:share_plus/share_plus.dart';
@@ -668,10 +669,41 @@ class SettingsPage extends StatelessWidget {
               ],
             ),
           ),
+          const _Version(),
         ],
       ),
     );
   }
+}
+
+/// The version and build number, so a tester can tell which build this is.
+class _Version extends StatefulWidget {
+  const _Version();
+
+  @override
+  State<_Version> createState() => _VersionState();
+}
+
+class _VersionState extends State<_Version> {
+  final _info = PackageInfo.fromPlatform();
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder<PackageInfo>(
+        future: _info,
+        builder: (context, snapshot) {
+          final info = snapshot.data;
+          if (info == null) return const SizedBox.shrink();
+          return Padding(
+            padding: const EdgeInsets.only(top: 16),
+            child: Text(
+              'Version ${info.version} (${info.buildNumber})',
+              textAlign: TextAlign.center,
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: Theme.of(context).colorScheme.onSurfaceVariant),
+            ),
+          );
+        },
+      );
 }
 
 /// Says what is missing before notes can be made, and opens the fix.
