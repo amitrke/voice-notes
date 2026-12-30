@@ -40,6 +40,7 @@ Future<void> importAudio(BuildContext context, {int? noteId}) async {
       await state.addSegment(noteId, stored);
     }
   } catch (e) {
+    state.noteError();
     messenger.showSnackBar(SnackBar(content: Text('Could not import: $e')));
   }
 }
