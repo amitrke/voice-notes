@@ -9,16 +9,18 @@ WHAT YOU GET
 • Record for as long as you need. Long recordings are transcribed in parts while you speak
 • Live notes: pick a template while recording and its notes update every few minutes
 • Templates turn a note into meeting minutes, a to-do list, a recipe, grammar review or speaking feedback, or write your own
+• Ask questions about one note or across all your notes
+• Study guides, flashcards and quizzes from a lecture or reading
 • Speaker labels show who said what
 • Tags, folders and search across all your notes
 • A custom dictionary for names and terms, plus find and replace
 • Import m4a, mp3, wav and other audio files, or share audio from other apps
 • Play the original audio back, and copy any transcript or translation
-• Back up your notes to a file and restore them on a new phone
+• Back up to a file, or automatically to a folder or Google Drive, and restore on a new phone
 • Retry a transcription if your connection drops. Your recording is saved first, so nothing is lost
 
 PRIVATE BY DESIGN
-• Notes and audio are stored on your device only
+• Notes and audio are stored on your device, unless you turn on a backup
 • Your API keys are kept in your phone's secure storage
 • No account, no ads, no analytics, no tracking
 • With an on-device model, audio never leaves your phone. With an online provider, it goes only to the provider you choose, and only when you transcribe a note
