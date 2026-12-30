@@ -100,12 +100,14 @@ class _RecordScreenState extends State<RecordScreen> {
       });
       setState(() => _recording = true);
     } on MicPermissionDenied {
+      _state.noteError();
       if (!mounted) return;
       setState(
         () => _error = 'Microphone access is off. Enable it for Voice Notes in system settings.',
       );
     } catch (e) {
       if (!mounted || _closing) return;
+      _state.noteError();
       setState(() => _error = 'Could not start recording: $e');
     }
   }
@@ -178,6 +180,7 @@ class _RecordScreenState extends State<RecordScreen> {
     await keepRecordingInBackground(false);
     if (part != null) await _addPart(part);
     final id = _noteId;
+    if (interrupted) _state.noteError();
     if (interrupted && mounted) {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
           content: Text(id == null

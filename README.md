@@ -56,6 +56,9 @@ SRT export.
   tagging there is manual.
 - **Find and replace** across notes (home screen), previewing the notes it will change.
 - **Delete audio after transcribing** (Settings): keeps the text, removes the file.
+- **Rating prompt**: the store's own rating sheet, offered after closing a note once 5 notes have been
+  transcribed on 3 different days; not within a day of an error, at most every 120 days and 3 times in all
+  (`lib/data/review_rule.dart`). The counts stay on the phone.
 - **Share to the app** (Android): audio and video shared from other apps become notes
   (`SharedAudio.kt`, `lib/services/share_intake.dart`). iOS has no share extension yet.
 

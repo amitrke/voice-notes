@@ -465,10 +465,16 @@ class _NoteCard extends StatelessWidget {
             )
           : null,
       child: InkWell(
-        onTap: () => Navigator.push(
-          context,
-          MaterialPageRoute(builder: (_) => NotePage(noteId: note.id!)),
-        ),
+        onTap: () async {
+          // Taken now: this card may be gone when the note page closes.
+          final state = context.read<AppState>();
+          final home = ModalRoute.of(context);
+          await Navigator.push(
+            context,
+            MaterialPageRoute(builder: (_) => NotePage(noteId: note.id!)),
+          );
+          if (home?.isCurrent ?? false) await state.maybeAskForReview(note.id!);
+        },
         child: Padding(
           padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
           child: Column(

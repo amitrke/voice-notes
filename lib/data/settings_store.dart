@@ -12,6 +12,7 @@ import '../providers/sarvam_provider.dart';
 import '../services/audio_converter.dart';
 import '../services/model_store.dart';
 import 'dictionary.dart';
+import 'review_rule.dart';
 import 'templates.dart';
 import 'text_scale.dart';
 
@@ -113,6 +114,18 @@ class SettingsStore {
   /// Names and terms the user wants spelled a certain way.
   Dictionary dictionary = Dictionary();
 
+  /// What decides when to ask for a store rating.
+  ReviewHistory reviews = const ReviewHistory();
+
+  Future<void> setReviews(ReviewHistory h) async {
+    reviews = h;
+    try {
+      await _prefs.setString('reviews', jsonEncode(h.toJson()));
+    } catch (_) {
+      // Only a rating prompt depends on this; it must not fail a transcription.
+    }
+  }
+
   /// The offline model the user picked; see [offlineModel].
   String? _offlineModel;
 
@@ -157,6 +170,7 @@ class SettingsStore {
     identifySpeakers = _prefs.getBool('identifySpeakers') ?? false;
     dictionary =
         Dictionary.fromLines(_prefs.getStringList('dictionary') ?? const []);
+    reviews = _reviewsFrom(_prefs.getString('reviews'));
     for (final id in ProviderId.values) {
       final k = await _read('apikey_${id.name}');
       if (k != null && k.isNotEmpty) _keys[id] = k;
@@ -300,6 +314,15 @@ class SettingsStore {
       return [for (final x in jsonDecode(raw) as List) (x as num).toDouble()];
     } catch (_) {
       return null;
+    }
+  }
+
+  static ReviewHistory _reviewsFrom(String? raw) {
+    if (raw == null) return const ReviewHistory();
+    try {
+      return ReviewHistory.fromJson(jsonDecode(raw) as Map<String, dynamic>);
+    } catch (_) {
+      return const ReviewHistory();
     }
   }
 

@@ -8,6 +8,7 @@ import '../models/note.dart';
 import '../providers/ai_provider.dart';
 import '../providers/voice_match.dart';
 import '../services/audio_converter.dart';
+import '../services/store_review.dart';
 import '../ui/format.dart';
 import 'ask.dart';
 import 'dictionary.dart';
@@ -23,9 +24,14 @@ class AppState extends ChangeNotifier {
   /// Where recordings are kept ([audioDir]; tests pass a temp folder).
   final Future<Directory> Function() _audioDir;
 
+  /// Shows the store's rating sheet (tests pass a fake).
+  final Future<bool> Function() _requestReview;
+
   AppState(this.settings, this.db,
-      {Future<Directory> Function()? audioDirectory})
-      : _audioDir = audioDirectory ?? audioDir {
+      {Future<Directory> Function()? audioDirectory,
+      Future<bool> Function()? requestReview})
+      : _audioDir = audioDirectory ?? audioDir,
+        _requestReview = requestReview ?? requestStoreReview {
     // A finished or deleted model download changes whether the on-device
     // provider is ready. Progress ticks alone don't need a rebuild.
     var ready = settings.offlineModel;
@@ -577,6 +583,7 @@ class AppState extends ChangeNotifier {
     await _edit(noteId, (n) => n.copyWith(provider: providerId.name));
     final provider = settings.build(providerId);
     if (provider == null) {
+      noteError();
       await _editSegment(
           noteId,
           segId,
@@ -621,6 +628,13 @@ class AppState extends ChangeNotifier {
                 ));
         return t;
       });
+      // One per note, however many parts it has, so a long recording does
+      // not count as many successes.
+      if (t.text.trim().isNotEmpty &&
+          byId(noteId)?.segments.firstOrNull?.id == segId) {
+        await settings
+            .setReviews(settings.reviews.succeeded(DateTime.now()));
+      }
       // Only once the text is safely stored, and only if there is some:
       // an empty result may just mean the audio was bad, and deserves a retry.
       if (settings.deleteAudioAfter && t.text.trim().isNotEmpty) {
@@ -630,7 +644,7 @@ class AppState extends ChangeNotifier {
       // The parts that did work still get their title and summary below; if
       // this one finished last, nothing else would write them.
       await _editSegment(noteId, segId,
-          (s) => s.copyWith(status: NoteStatus.failed, error: _describe(e)));
+          (s) => s.copyWith(status: NoteStatus.failed, error: _failure(e)));
     }
     await _updateLiveNotes(noteId);
     await _afterTranscription(noteId);
@@ -776,7 +790,7 @@ class AppState extends ChangeNotifier {
               outputs: _withOutput(cur.outputs, out),
               enrichedHash: textHash(n.transcript, n.english)));
     } catch (e) {
-      s.error = _describe(e);
+      s.error = _failure(e);
     } finally {
       s.updating = false;
       notifyListeners();
@@ -891,7 +905,7 @@ class AppState extends ChangeNotifier {
       await _edit(id, (n) => n.copyWith(clinical: report, enrichedHash: hash));
       return null;
     } catch (e) {
-      return _describe(e);
+      return _failure(e);
     }
   }
 
@@ -914,7 +928,7 @@ class AppState extends ChangeNotifier {
               outputs: _withOutput(n.outputs, out), enrichedHash: hash));
       return null;
     } catch (e) {
-      return _describe(e);
+      return _failure(e);
     }
   }
 
@@ -955,7 +969,7 @@ class AppState extends ChangeNotifier {
         error: null
       );
     } catch (e) {
-      return (answer: null, error: _describe(e));
+      return (answer: null, error: _failure(e));
     }
   }
 
@@ -1019,7 +1033,7 @@ class AppState extends ChangeNotifier {
       await _applyTags(id, s);
       return null;
     } catch (e) {
-      return _describe(e);
+      return _failure(e);
     }
   }
 
@@ -1052,6 +1066,31 @@ class AppState extends ChangeNotifier {
     final words = text.trim().split(RegExp(r'\s+'));
     final t = words.take(6).join(' ');
     return words.length > 6 ? '$t…' : t;
+  }
+
+  /// [_describe], remembering that something just went wrong.
+  String _failure(Object e) {
+    noteError();
+    return _describe(e);
+  }
+
+  // ---- Store rating ---------------------------------------------------------
+
+  /// Keeps the rating prompt away for a while.
+  void noteError() => unawaited(
+      settings.setReviews(settings.reviews.failed(DateTime.now())));
+
+  /// Asks for a store rating when the user has just finished reading note
+  /// [noteId] and the app has been working well for them; see
+  /// [ReviewHistory.mayAsk]. Never while recording or transcribing.
+  Future<void> maybeAskForReview(int noteId) async {
+    if (byId(noteId)?.status != NoteStatus.done) return;
+    if (_live.isNotEmpty || _inflight.isNotEmpty) return;
+    final now = DateTime.now();
+    if (!settings.reviews.mayAsk(now)) return;
+    if (await _requestReview()) {
+      await settings.setReviews(settings.reviews.asked(now));
+    }
   }
 
   static String _describe(Object e) {
